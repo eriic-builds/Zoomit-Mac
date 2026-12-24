@@ -1045,9 +1045,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             wraps: true
         )
 
-        let penSection = makeSectionLabel("Pen Control")
-        let penHelp = makeLabel(
-            "Change the pen width with the mouse wheel, the [ and ] keys, or Shift with the up and down arrow keys.",
+        let thicknessSection = makeSectionLabel("Stroke Thickness")
+        let thicknessHelp = makeLabel(
+            "While in Draw mode, adjust the next stroke's thickness with a two-finger vertical scroll or a mouse wheel. For one step, press [ or Shift+Down to make it thinner, or ] or Shift+Up to make it thicker.",
+            wraps: true
+        )
+
+        let shapesSection = makeSectionLabel("Shapes")
+        let shapesHelp = makeLabel(
+            "Press L for line, A for arrow, or F to return to the pen. The tool stays selected until you choose another. To override it for one stroke, start the drag holding Shift for a line, Control for a rectangle, Control+Shift for an arrow, or Tab for an ellipse.",
             wraps: true
         )
 
@@ -1060,12 +1066,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         let highlightSection = makeSectionLabel("Highlight")
         let highlightHelp = makeLabel(
             "Hold Shift with a color key, for example Shift+R, to draw with a translucent highlighter of that color. Press the color key again without Shift to return to a solid pen.",
-            wraps: true
-        )
-
-        let shapesSection = makeSectionLabel("Shapes")
-        let shapesHelp = makeLabel(
-            "Hold Shift for a line, Control for a rectangle, Tab for an ellipse, or Shift+Control for an arrow while dragging.",
             wraps: true
         )
 
@@ -1084,14 +1084,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
 
         return makeColumn([
             help,
-            penSection,
-            makeIndentedColumn([penHelp]),
+            thicknessSection,
+            makeIndentedColumn([thicknessHelp]),
+            shapesSection,
+            makeIndentedColumn([shapesHelp]),
             colorsSection,
             makeIndentedColumn([colorsHelp]),
             highlightSection,
             makeIndentedColumn([highlightHelp]),
-            shapesSection,
-            makeIndentedColumn([shapesHelp]),
             screenSection,
             makeIndentedColumn([screenHelp]),
             drawHotKeyRow

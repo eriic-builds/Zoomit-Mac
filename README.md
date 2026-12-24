@@ -95,7 +95,8 @@ All global hotkeys are configurable in Settings. While zoomed, use `Option+Up` a
 ## Drawing And Typing
 
 - Left click enters drawing mode; drag to draw.
-- Hold `Shift` for a line, `Control` for a rectangle, `Control+Shift` for an arrow, or `Tab` for an ellipse.
+- While in Draw mode, adjust the next stroke's thickness with a two-finger vertical scroll or a mouse wheel. For one step, press `[` or `Shift+Down` to make it thinner, or `]` or `Shift+Up` to make it thicker.
+- Press `L` for line, `A` for arrow, or `F` to return to the pen. The tool stays selected until you choose another. To override it for one stroke, start the drag holding `Shift` for a line, `Control` for a rectangle, `Control+Shift` for an arrow, or `Tab` for an ellipse.
 - Press `R/G/B/O/Y/P/W/K` for red, green, blue, orange, yellow, pink, white, or black; hold `Shift` with a color for highlighter ink.
 - Press `T` for typing mode, `Shift+T` for right-aligned typing, and `Up` / `Down` or the mouse wheel to adjust font size.
 - Use `Command+Z` to undo and `E` to erase annotations.

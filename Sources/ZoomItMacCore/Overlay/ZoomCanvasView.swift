@@ -12,6 +12,7 @@ final class ZoomCanvasView: NSView {
     private var latestCursorLocation: CGPoint?
     private var pointerViewPoint: CGPoint = .zero
     private var isDrawingMode = false
+    private var drawingWidthScrollStepper = DrawingWidthScrollStepper()
     private var isStroking = false
     /// The tool of the in-progress stroke, used to hide the pen cursor while a
     /// shape (line/arrow/rectangle/ellipse) is being dragged out.
@@ -176,8 +177,9 @@ final class ZoomCanvasView: NSView {
             context.restoreGState()
         }
 
+        let contentToView = viewportController.contentToDestinationTransform(source: source, destinationBounds: bounds)
         context.saveGState()
-        context.concatenate(viewportController.contentToDestinationTransform(source: source, destinationBounds: bounds))
+        context.concatenate(contentToView)
         annotationController.render(in: context, bounds: bounds)
         if interactionMode == .typing {
             drawTypingCaret(in: context, source: source)
@@ -185,7 +187,7 @@ final class ZoomCanvasView: NSView {
         context.restoreGState()
 
         if isDrawingMode && !isDrawingShapeStroke {
-            drawCursorIndicator(in: context, source: source)
+            drawCursorIndicator(in: context, contentToView: contentToView)
         }
 
         if isSelectingRegion {
@@ -265,6 +267,7 @@ final class ZoomCanvasView: NSView {
             return
         }
 
+        drawingWidthScrollStepper.reset()
         let tool = gestureTool(for: event) ?? annotationController.currentTool
         let point = contentPoint(for: event)
         annotationController.setInsertionPoint(point)
@@ -347,10 +350,24 @@ final class ZoomCanvasView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        routeScroll(
+            deltaY: event.scrollingDeltaY,
+            isPrecise: event.hasPreciseScrollingDeltas,
+            phase: event.phase,
+            momentumPhase: event.momentumPhase
+        )
+    }
+
+    func routeScroll(
+        deltaY: CGFloat,
+        isPrecise: Bool,
+        phase: NSEvent.Phase,
+        momentumPhase: NSEvent.Phase
+    ) {
         if interactionMode == .typing {
-            if event.scrollingDeltaY > 0 {
+            if deltaY > 0 {
                 commandSink(.increaseFontSize)
-            } else if event.scrollingDeltaY < 0 {
+            } else if deltaY < 0 {
                 commandSink(.decreaseFontSize)
             }
             needsDisplay = true
@@ -358,21 +375,27 @@ final class ZoomCanvasView: NSView {
         }
 
         if isDrawingMode {
-            if event.scrollingDeltaY > 0 {
-                commandSink(.increasePenWidth)
-            } else if event.scrollingDeltaY < 0 {
-                commandSink(.decreasePenWidth)
+            let steps = drawingWidthScrollStepper.steps(
+                deltaY: deltaY,
+                isPrecise: isPrecise,
+                phase: phase,
+                momentumPhase: momentumPhase
+            )
+            guard steps != 0 else { return }
+            let command: AppCommand = steps > 0 ? .increasePenWidth : .decreasePenWidth
+            for _ in 0..<steps.magnitude {
+                commandSink(command)
             }
             needsDisplay = true
             return
         }
 
-        let delta = event.scrollingDeltaY
+        let delta = deltaY
         guard delta != 0 else { return }
 
         // Use the same discrete steps as the Up/Down arrow keys (ZoomIt's
         // doubling/halving telescope steps) instead of a smooth zoom.
-        if event.hasPreciseScrollingDeltas {
+        if isPrecise {
             // Trackpad / precise mouse: accumulate pixels into whole steps and
             // reset the accumulator whenever the scroll direction reverses.
             if (delta > 0) != (scrollZoomAccumulator > 0) {
@@ -514,8 +537,8 @@ final class ZoomCanvasView: NSView {
         case "t":
             // T enters typing mode left-justified; Shift+T right-justified.
             commandSink(.toggleTyping(rightAligned: event.modifierFlags.contains(.shift)))
-        case "[": commandSink(.decreasePenWidth)
-        case "]": commandSink(.increasePenWidth)
+        case "[": adjustPenWidthFromKeyboard(increase: false)
+        case "]": adjustPenWidthFromKeyboard(increase: true)
         default: return nil
         }
 
@@ -581,15 +604,21 @@ final class ZoomCanvasView: NSView {
 
     private func handleVerticalArrow(up: Bool, shift: Bool) {
         if shift {
-            commandSink(up ? .increasePenWidth : .decreasePenWidth)
+            adjustPenWidthFromKeyboard(increase: up)
         } else {
             commandSink(up ? .zoomIn : .zoomOutOrExit)
         }
         needsDisplay = true
     }
 
+    private func adjustPenWidthFromKeyboard(increase: Bool) {
+        drawingWidthScrollStepper.reset()
+        commandSink(increase ? .increasePenWidth : .decreasePenWidth)
+    }
+
     private func enterDrawingMode() {
         guard !isDrawingMode else { return }
+        drawingWidthScrollStepper.reset()
         isDrawingMode = true
         isStroking = false
         startDrawingRightClickMonitor()
@@ -598,6 +627,7 @@ final class ZoomCanvasView: NSView {
 
     private func exitDrawingMode(restoreCursor: Bool = true) {
         guard isDrawingMode else { return }
+        drawingWidthScrollStepper.reset()
         isDrawingMode = false
         isStroking = false
         activeStrokeTool = nil
@@ -1090,13 +1120,29 @@ final class ZoomCanvasView: NSView {
         }
     }
 
-    private func drawCursorIndicator(in context: CGContext, source: CGRect) {
-        let zoomScale = source.width > 0 ? bounds.width / source.width : 1
-        let radius = max(4, annotationController.currentStyle.rootWidth * zoomScale / 2)
-        let center = pointerViewPoint
-        let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+    static func cursorIndicatorRect(center: CGPoint, strokeWidth: CGFloat, contentToView: CGAffineTransform) -> CGRect {
+        let size = CGSize(width: strokeWidth, height: strokeWidth).applying(contentToView)
+        return CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
+    }
 
+    static func cursorLocatorRect(for indicator: CGRect) -> CGRect? {
+        guard max(indicator.width, indicator.height) < 4 else { return nil }
+        return CGRect(x: indicator.midX - 3, y: indicator.midY - 3, width: 6, height: 6)
+    }
+
+    private func drawCursorIndicator(in context: CGContext, contentToView: CGAffineTransform) {
+        let rect = Self.cursorIndicatorRect(
+            center: pointerViewPoint, strokeWidth: annotationController.currentStyle.rootWidth, contentToView: contentToView
+        )
         context.saveGState()
+        if let locator = Self.cursorLocatorRect(for: rect) {
+            context.setStrokeColor(NSColor.black.cgColor)
+            context.setLineWidth(2)
+            context.strokeEllipse(in: locator)
+            context.setStrokeColor(NSColor.white.cgColor)
+            context.setLineWidth(1)
+            context.strokeEllipse(in: locator)
+        }
         context.setFillColor(annotationController.currentStyle.color.nsColor.cgColor)
         context.fillEllipse(in: rect)
         context.restoreGState()

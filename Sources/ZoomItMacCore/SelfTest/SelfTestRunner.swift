@@ -41,6 +41,9 @@ public enum SelfTestRunner {
         try testUndoAndClear()
         try testTypingAnnotations()
         try testAnnotationRenderingTouchesPixels()
+        try testDrawingWidthScrollStepper()
+        try testCanvasScrollRouting()
+        try testCursorIndicatorMatchesStrokeWidth()
         try testSettingsRoundTrip()
         try testSnipDictationStateFinalization()
         try testSnipDictationKeyHandling()
@@ -367,6 +370,204 @@ public enum SelfTestRunner {
         }
 
         try expect(touchedPixel, "Expected annotation rendering to modify offscreen bitmap pixels")
+    }
+
+    private static func testDrawingWidthScrollStepper() throws {
+        var stepper = DrawingWidthScrollStepper()
+        func scroll(
+            _ delta: CGFloat,
+            precise: Bool = true,
+            phase: NSEvent.Phase = [],
+            momentum: NSEvent.Phase = []
+        ) -> Int {
+            stepper.steps(deltaY: delta, isPrecise: precise, phase: phase, momentumPhase: momentum)
+        }
+
+        try expect([7, 8, 1].map { scroll($0) } == [0, 0, 1], "Expected one width step at 16 points")
+        try expect([CGFloat(-33), -15].map { scroll($0) } == [-2, -1], "Expected multiple negative steps and a retained -1 point")
+        stepper.reset()
+        try expect([12, -4, -12].map { scroll($0) } == [0, 0, -1], "Expected reversal to discard the previous residue")
+
+        try expect(scroll(12) == 0 && scroll(8, phase: .began) == 0 && scroll(8, phase: .changed) == 1,
+                   "Expected began to clear the previous residue and count its own movement")
+        try expect(scroll(12) == 0 && scroll(0, phase: .began) == 0 && scroll(4) == 0,
+                   "Expected a zero-delta began to clear previous residue")
+        stepper.reset()
+        for phase in [NSEvent.Phase.ended, .cancelled] {
+            for delta: CGFloat in [0, 64] {
+                try expect(scroll(12) == 0 && scroll(delta, phase: phase) == 0 && scroll(4) == 0,
+                           "Expected a terminal phase to clear residue and ignore its movement")
+                stepper.reset()
+            }
+        }
+
+        for precise in [true, false] {
+            try expect(scroll(12) == 0 && scroll(64, precise: precise, momentum: .changed) == 0 && scroll(4) == 0,
+                       "Expected momentum to clear residue and ignore precise or coarse movement")
+            stepper.reset()
+        }
+        try expect(scroll(12) == 0 && scroll(0, phase: .changed) == 0 && scroll(4) == 1,
+                   "Expected zero vertical movement not to change residue")
+        try expect(scroll(12) == 0 && scroll(3, precise: false) == 1 && scroll(4) == 0,
+                   "Expected one coarse increase and no retained precise residue")
+        try expect(scroll(-3, precise: false) == -1 && scroll(-15) == 0,
+                   "Expected one coarse decrease and no retained coarse delta")
+
+        stepper.reset()
+        try expect(scroll(12) == 0 && scroll(4) == 1, "Expected phase-less movement to accumulate without an observable boundary")
+        try expect(scroll(12) == 0, "Expected a partial phase-less step")
+        stepper.reset()
+        try expect(scroll(4) == 0, "Expected explicit reset to clear phase-less residue")
+    }
+
+    private static func testCanvasScrollRouting() throws {
+        let frame = try makeFrame()
+        let viewport = ZoomViewportController()
+        viewport.configure(for: frame, initialZoom: 2)
+        let annotations = AnnotationController()
+        var commands: [AppCommand] = []
+        let view = ZoomCanvasView(
+            frame: CGRect(x: 0, y: 0, width: 100, height: 80),
+            capturedFrame: frame,
+            viewportController: viewport,
+            annotationController: annotations,
+            smoothImage: false,
+            userSelectedResourceAccess: CanvasTestResourceAccess(),
+            settingsStore: CanvasTestSettingsStore(),
+            permissionService: CanvasTestPermissionService(),
+            commandSink: { commands.append($0) }
+        )
+        defer { view.prepareForClose() }
+
+        func scroll(_ delta: CGFloat, precise: Bool = true, phase: NSEvent.Phase = [], momentum: NSEvent.Phase = []) {
+            view.routeScroll(deltaY: delta, isPrecise: precise, phase: phase, momentumPhase: momentum)
+        }
+        func expectCommands(_ expected: [AppCommand], _ context: String) throws {
+            try expect(commands == expected, "\(context): expected \(expected), got \(commands)")
+            commands.removeAll()
+        }
+        func pressKey(_ character: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws {
+            guard let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: 0, context: nil, characters: character, charactersIgnoringModifiers: character,
+                isARepeat: false, keyCode: code
+            ) else { throw SelfTestError.failure("Could not create a synthetic key event") }
+            view.keyDown(with: event)
+        }
+
+        scroll(16)
+        try expectCommands([], "Static zoom retains its own scroll threshold")
+        scroll(24)
+        scroll(-3, precise: false)
+        try expectCommands([.zoomIn, .zoomOutOrExit], "Static zoom precise and coarse scroll")
+
+        view.toggleDrawingMode()
+        scroll(7)
+        scroll(8)
+        try expectCommands([], "Drawing over static zoom below threshold")
+        scroll(1)
+        scroll(-33)
+        scroll(-64, momentum: .changed)
+        try expectCommands([.increasePenWidth, .decreasePenWidth, .decreasePenWidth],
+                           "Drawing over static zoom routes signed steps but ignores momentum")
+
+        for phase in [NSEvent.Phase.began, .ended, .cancelled] {
+            scroll(0, phase: .began)
+            scroll(12)
+            scroll(0, phase: phase)
+            scroll(4)
+            try expectCommands([], "Draw scroll clears partial steps on phase \(phase.rawValue)")
+        }
+        scroll(0, phase: .ended)
+
+        scroll(12)
+        try pressKey("]", code: 30)
+        scroll(4)
+        try expectCommands([.increasePenWidth], "Bracket key changes width and clears scroll residue")
+
+        scroll(8)
+        try pressKey("\u{F701}", code: 125, modifiers: .shift)
+        scroll(4)
+        try expectCommands([.decreasePenWidth], "Shift+Down changes width and clears scroll residue")
+
+        scroll(8)
+        guard let mouseDown = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: CGPoint(x: 20, y: 20), modifierFlags: .shift,
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ) else { throw SelfTestError.failure("Could not create a synthetic mouse-down event") }
+        view.mouseDown(with: mouseDown)
+        try expect(annotations.inProgressSnapshot?.tool == .line, "Expected mouse-down to start a drawing stroke")
+        scroll(4)
+        try expectCommands([], "Beginning a stroke clears scroll residue")
+
+        scroll(8)
+        view.interactionMode = .typing
+        scroll(1, momentum: .changed)
+        scroll(-1, precise: false)
+        try expectCommands([.increaseFontSize, .decreaseFontSize], "Typing keeps the original scroll routing")
+
+        view.interactionMode = .liveZoom
+        scroll(3, precise: false)
+        try expectCommands([.zoomIn], "Leaving Draw restores non-Draw scroll routing")
+        view.toggleDrawingMode()
+        scroll(4)
+        try expectCommands([], "Re-entering Draw starts without old scroll residue")
+        scroll(12)
+        try expectCommands([.increasePenWidth], "Drawing over live zoom routes precise width steps")
+        scroll(-3, precise: false)
+        try expectCommands([.decreasePenWidth], "Drawing keeps coarse wheel width steps")
+    }
+
+    private static func testCursorIndicatorMatchesStrokeWidth() throws {
+        let center = CGPoint(x: 20, y: 10)
+        let minimum = ZoomCanvasView.cursorIndicatorRect(center: center, strokeWidth: 1, contentToView: .identity)
+        try expect(minimum == CGRect(x: 19.5, y: 9.5, width: 1, height: 1),
+                   "The 1x cursor must preview the minimum-width stroke without a size floor")
+        try expect(ZoomCanvasView.cursorLocatorRect(for: minimum) == CGRect(x: 17, y: 7, width: 6, height: 6),
+                   "The minimum-width cursor needs a separate visible locator centered on the pointer")
+
+        let zoom = CGAffineTransform(a: 2, b: 0, c: 0, d: 2, tx: -120, ty: -80)
+        let zoomed = ZoomCanvasView.cursorIndicatorRect(center: center, strokeWidth: 3, contentToView: zoom)
+        try expect(zoomed == CGRect(x: 17, y: 7, width: 6, height: 6),
+                   "The zoomed cursor must scale like the stroke and stay centered on the pointer")
+        try expect(ZoomCanvasView.cursorLocatorRect(for: zoomed) == nil,
+                   "A wider on-screen cursor should not need a locator ring")
+    }
+
+    private final class CanvasTestSettingsStore: SettingsStore {
+        private var settings = AppSettings.defaults
+
+        func load() -> AppSettings { settings }
+        func save(_ settings: AppSettings) { self.settings = settings }
+    }
+
+    private final class CanvasTestPermissionService: PermissionService {
+        func currentState() -> PermissionState { PermissionState(screenCapture: PermissionStatus(isGranted: false)) }
+        func requestScreenCaptureAccess() -> Bool { false }
+        func openSystemSettings() {}
+        func microphoneStatus() -> MicrophonePermission { .denied }
+        func requestMicrophoneAccess(completion: (@MainActor @Sendable () -> Void)?) {}
+        func openMicrophoneSettings() {}
+        func speechRecognitionStatus() -> SpeechRecognitionPermission { .denied }
+        func requestSpeechRecognitionAccess(completion: (@MainActor @Sendable () -> Void)?) {}
+        func openSpeechRecognitionSettings() {}
+        func cameraStatus() -> MicrophonePermission { .denied }
+        func requestCameraAccess(completion: (@MainActor @Sendable () -> Void)?) {}
+        func openCameraSettings() {}
+    }
+
+    private final class CanvasTestResourceAccess: UserSelectedResourceAccess {
+        func saveSelection(_ url: URL, for resource: UserSelectedResource) throws {
+            throw UserSelectedResourceAccessError.missingAuthorization(resource)
+        }
+
+        func withAccess<T>(
+            to resource: UserSelectedResource,
+            legacyPath: String,
+            operation: (URL) throws -> T
+        ) throws -> T {
+            throw UserSelectedResourceAccessError.missingAuthorization(resource)
+        }
     }
 
     private static func testSettingsRoundTrip() throws {
